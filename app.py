@@ -87,31 +87,29 @@ def cap_task_achievement_by_length(ta_score: int, word_count: int) -> int:
 def evaluate_with_rubric(text: str, model: str, task_desc: str):
     word_count = len(text.strip().split())
 
-    schema = {
+    schema_format = {
         "type": "json_schema",
-        "json_schema": {
-            "name": "a2_rubric_evaluation",
-            "strict": True,
-            "schema": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "task_achievement": {"type": "integer", "minimum": 0, "maximum": 4},
-                    "vocabulary": {"type": "integer", "minimum": 0, "maximum": 4},
-                    "sentence_structure": {"type": "integer", "minimum": 0, "maximum": 4},
-                    "grammar": {"type": "integer", "minimum": 0, "maximum": 4},
-                    "coherence": {"type": "integer", "minimum": 0, "maximum": 4},
-                    "feedback_tr": {"type": "string"},
-                },
-                "required": [
-                    "task_achievement",
-                    "vocabulary",
-                    "sentence_structure",
-                    "grammar",
-                    "coherence",
-                    "feedback_tr",
-                ],
+        "name": "a2_rubric_evaluation",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "task_achievement": {"type": "integer", "minimum": 0, "maximum": 4},
+                "vocabulary": {"type": "integer", "minimum": 0, "maximum": 4},
+                "sentence_structure": {"type": "integer", "minimum": 0, "maximum": 4},
+                "grammar": {"type": "integer", "minimum": 0, "maximum": 4},
+                "coherence": {"type": "integer", "minimum": 0, "maximum": 4},
+                "feedback_tr": {"type": "string"},
             },
+            "required": [
+                "task_achievement",
+                "vocabulary",
+                "sentence_structure",
+                "grammar",
+                "coherence",
+                "feedback_tr",
+            ],
         },
     }
 
@@ -119,9 +117,9 @@ def evaluate_with_rubric(text: str, model: str, task_desc: str):
 Sen ortaokul EFL (TBLT) bağlamında CEFR A2 yazma değerlendirmesi yapan deneyimli bir öğretmensin.
 Her ölçütü 0-4 arası puanla:
 1. task_achievement (Görev Başarımı): Görev yönergesine uygunluk ve uzunluk yeterliliği BURADA değerlendirilir.
-   - Hedef aralık 30-60 kelimedir.
-   - 30 kelimenin altındaysa kapsam/uzunluk eksikliği nedeniyle puanı düşür (en fazla 2; <15 kelimede en fazla 1).
-   - 50 kelimenin üzerindeyse uzunluk yüzünden ASLA puan kırma.
+  - Hedef aralık 30-60 kelimedir.
+  - 30 kelimenin altındaysa kapsam/uzunluk eksikliği nedeniyle puanı düşür (en fazla 2; <15 kelimede en fazla 1).
+  - 50 kelimenin üzerindeyse uzunluk yüzünden ASLA puan kırma.
 2. vocabulary (Kelime Dağarcığı): Günlük hayata uygunluk, çeşitlilik, tekrar ve doğruluk.
 3. sentence_structure (Cümle Yapısı): A2 basit cümleler ve ara sıra başarılı bileşik cümleler; A2 üstü yapılar zorunlu değil.
 4. grammar (Dilbilgisel Doğruluk): A2 beklentilerine göre zaman, özne-yüklem uyumu ve artikeller.
@@ -138,7 +136,7 @@ feedback_tr alanında (4-6 cümle, A2 dostu, yapıcı) hataları açıkla ve gel
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
-        text={"format": schema},
+        text={"format": schema_format},
     )
 
     data = json.loads(response.output_text)

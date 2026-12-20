@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import streamlit as st
 import pandas as pd
 from dotenv import load_dotenv
@@ -37,7 +38,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.write("Öğrenci metnini girin; 5 ölçütlü A2 analitik rubriğe göre puan, seviye konumu ve geri bildirim alın.")
+st.write("Öğrenci metnini girin; her görevde kelime sayımı, 5 ölçütlü A2 analitik rubrik puanı, seviye konumu ve geri bildirim alın.")
 
 st.sidebar.header("⚙️ Ayarlar")
 model_name = st.sidebar.selectbox(
@@ -113,6 +114,32 @@ BAND_ROWS = [
 ]
 
 
+def count_text_metrics(text: str) -> dict:
+    """Her görev için standart kelime, benzersiz kelime, cümle ve karakter sayımı üretir."""
+    cleaned = text.strip()
+    tokens = re.findall(r"\b[\w’'-]+\b", cleaned, flags=re.UNICODE)
+    word_count = len(tokens)
+    unique_words = len({t.lower() for t in tokens})
+    sentences = [s for s in re.split(r"[.!?]+", cleaned) if s.strip()]
+    sentence_count = len(sentences) if cleaned else 0
+    char_count = len(cleaned)
+
+    if word_count < 30:
+        length_status = "30 altı (kısa)"
+    elif word_count <= 60:
+        length_status = "30–60 (hedef aralık)"
+    else:
+        length_status = "60 üstü (cezasız)"
+
+    return {
+        "word_count": word_count,
+        "unique_words": unique_words,
+        "sentence_count": sentence_count,
+        "char_count": char_count,
+        "length_status": length_status,
+    }
+
+
 def score_to_cefr_band(total: int):
     for aralik, harf, etiket, alt, ust in BAND_ROWS:
         if alt <= total <= ust:
@@ -132,8 +159,8 @@ def cap_task_achievement_by_length(ta_score: int, word_count: int) -> int:
     return ta_score
 
 
-def evaluate_with_rubric(text: str, model: str, task_desc: str):
-    word_count = len(text.strip().split())
+def evaluate_with_rubric(text: str, model: str, task_desc: str, metrics: dict):
+    word_count = metrics["word_count"]
 
     schema_format = {
         "type": "json_schema",
@@ -193,7 +220,7 @@ Geri bildirim alanlarını Türkçe, A2 dostu, net ve somut yaz:
 
     user_content = (
         f"Task prompt: {task_desc.strip() if task_desc.strip() else 'Infer from student text (e.g., daily internet/life writing)'}\n"
-        f"Word count: {word_count}\n"
+        f"Word count: {word_count} (Unique words: {metrics['unique_words']}, Sentences: {metrics['sentence_count']}, Status: {metrics['length_status']})\n"
         f"Student text:\n{text}"
     )
 
@@ -228,7 +255,6 @@ Geri bildirim alanlarını Türkçe, A2 dostu, net ve somut yaz:
         "grade": grade,
         "band_range": band_range,
         "band_label": band_label,
-        "word_count": word_count,
         "strength_note": data["strength_note"],
         "main_problem": data["main_problem"],
         "solution_note": data["solution_note"],
@@ -241,24 +267,45 @@ Geri bildirim alanlarını Türkçe, A2 dostu, net ve somut yaz:
 
 text = st.text_area("Student Writing", height=200)
 
+# Metin girildiği anda canlı kelime sayımı önizlemesi
+live_metrics = count_text_metrics(text)
+st.caption(
+    f"Canlı Sayım — Kelime: **{live_metrics['word_count']}** | "
+    f"Benzersiz Kelime: **{live_metrics['unique_words']}** | "
+    f"Cümle: **{live_metrics['sentence_count']}** | "
+    f"Karakter: **{live_metrics['char_count']}** | "
+    f"Durum: **{live_metrics['length_status']}**"
+)
+
 if st.button("Evaluate with AI"):
     if not text.strip():
         st.warning("Lütfen önce bir metin girin.")
     else:
         try:
+            metrics = count_text_metrics(text)
             with st.spinner("Rubriğe göre değerlendiriliyor..."):
-                res = evaluate_with_rubric(text, active_model, task_prompt)
+                res = evaluate_with_rubric(text, active_model, task_prompt, metrics)
 
-            if res["word_count"] < 30:
+            if metrics["word_count"] < 30:
                 st.warning(
-                    f"Metin {res['word_count']} kelime (30 altı). Uzunluk etkisi Görev Başarımı ölçütüne yansıtıldı "
+                    f"Metin {metrics['word_count']} kelime (30 altı). Uzunluk etkisi Görev Başarımı ölçütüne yansıtıldı "
                     f"({res['task_achievement_raw']}/4 → {res['task_achievement']}/4)."
                 )
-            elif res["word_count"] > 50:
-                st.info(f"Metin {res['word_count']} kelime (50 üstü — puan kırılmadı).")
+            elif metrics["word_count"] > 50:
+                st.info(f"Metin {metrics['word_count']} kelime (50 üstü — puan kırılmadı).")
 
             st.subheader("📊 Rubrik Puanları ve A2 Seviye Konumu")
-            st.markdown(f"### Toplam Puan: **{res['total_score']} / 20** — **Not: {res['grade']} ({res['band_label']})**")
+            st.markdown(
+                f"### Toplam Puan: **{res['total_score']} / 20** — "
+                f"**Not: {res['grade']} ({res['band_label']})** — "
+                f"**Kelime Sayısı: {metrics['word_count']}**"
+            )
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Kelime Sayısı", metrics["word_count"])
+            m2.metric("Benzersiz Kelime", metrics["unique_words"])
+            m3.metric("Cümle Sayısı", metrics["sentence_count"])
+            m4.metric("Uzunluk Durumu", metrics["length_status"])
 
             for key in [
                 "task_achievement",
@@ -305,6 +352,7 @@ if st.button("Evaluate with AI"):
                     "student": student_name.strip() or f"Entry_{len(st.session_state.results) + 1}",
                     "text": text,
                     "feedback": feedback_summary,
+                    **metrics,
                     **res,
                 }
             )
@@ -320,6 +368,9 @@ if st.session_state.results:
                 "student",
                 "model",
                 "word_count",
+                "unique_words",
+                "sentence_count",
+                "length_status",
                 "task_achievement",
                 "vocabulary",
                 "sentence_structure",

@@ -2,7 +2,6 @@ import json
 import os
 import streamlit as st
 import pandas as pd
-import plotly.express as px
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -38,18 +37,21 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.write("Öğrenci metnini girin; 5 ölçütlü A2 analitik rubriğe göre puan ve geri bildirim alın.")
+st.write("Öğrenci metnini girin; 5 ölçütlü A2 analitik rubriğe göre puan, seviye konumu ve geri bildirim alın.")
 
 st.sidebar.header("⚙️ Ayarlar")
 model_name = st.sidebar.selectbox(
     "Model",
-    options=["gpt-6.1", "gpt-6.1-terra", "gpt-6-luna"],
+    options=["gpt-6.1-terra", "gpt-6-luna", "gpt-6.1-sol"],
     index=0,
 )
 custom_model = st.sidebar.text_input("Özel model ID (opsiyonel)", value="")
 active_model = custom_model.strip() or model_name
 
-task_prompt = st.sidebar.text_input("Görev yönergesi (opsiyonel)", placeholder="Örn. Introduce yourself and your weekend")
+task_prompt = st.sidebar.text_input(
+    "Görev yönergesi (opsiyonel)",
+    placeholder="Boş bırakılırsa metnin iletişim amacına göre değerlendirilir",
+)
 student_name = st.sidebar.text_input("Öğrenci (opsiyonel)", value="")
 
 if not client:
@@ -59,17 +61,63 @@ if not client:
 if "results" not in st.session_state:
     st.session_state.results = []
 
+RUBRIC_DESCRIPTORS = {
+    "task_achievement": {
+        "title": "1. Görev Başarımı (Task Achievement)",
+        4: "Görev gerekliliklerinin tamamını karşılar; iletişim amacı açık ve süreklidir.",
+        3: "Görevin ana gerekliliklerini karşılar; amaç genellikle açıktır; bazı ayrıntılar yetersizdir.",
+        2: "Görevi kısmen karşılar; önemli unsurlar eksiktir veya amaç tutarsızdır.",
+        1: "Çok sınırlı yanıt; iletişim amacı büyük ölçüde belirsizdir.",
+        0: "Görev hiç yapılmamıştır.",
+    },
+    "vocabulary": {
+        "title": "2. Kelime Dağarcığı (Vocabulary Range & Appropriacy)",
+        4: "Günlük hayata uygun yeterli kelime çeşitliliği; az tekrar; çoğunlukla doğru kullanım.",
+        3: "Temel düzeyde uygun kelime kullanımı; belirgin tekrarlar; bazı yanlış seçimler olsa da anlam açık.",
+        2: "Sınırlı kelime bilgisi; sık tekrar; yanlış kullanımlar anlamı zorlaştırır.",
+        1: "Çok sınırlı kelime bilgisi; sık yanlış kullanım anlamayı zorlaştırır.",
+        0: "Kelime kullanımı yetersiz veya büyük ölçüde anlaşılmaz.",
+    },
+    "sentence_structure": {
+        "title": "3. Cümle Yapısı (Sentence Structure)",
+        4: "Çoğunlukla doğru basit cümleler; ara sıra başarılı bileşik cümleler.",
+        3: "Basit cümle yapıları; bazı hatalar anlamı bozmaz.",
+        2: "Sık yapısal hatalar; anlam zaman zaman belirsizdir.",
+        1: "Sürekli yapısal problemler anlamayı ciddi şekilde zorlaştırır.",
+        0: "Cümle yapısı kontrolü yoktur.",
+    },
+    "grammar": {
+        "title": "4. Dilbilgisel Doğruluk (Grammatical Accuracy)",
+        4: "Küçük dilbilgisi hataları (zaman, özne-yüklem uyumu, artikeller) iletişimi bozmaz.",
+        3: "Belirgin dilbilgisi hataları vardır ancak genel anlam açıktır.",
+        2: "Sık hatalar bazen anlamı etkiler.",
+        1: "Sürekli hatalar iletişimi ciddi şekilde zorlaştırır.",
+        0: "Dilbilgisi büyük ölçüde anlaşılmazdır.",
+    },
+    "coherence": {
+        "title": "5. Tutarlılık ve Organizasyon (Coherence & Organization)",
+        4: "Fikirler mantıklı şekilde düzenlenmiştir; temel bağlaçlar (ve, ama, çünkü) doğru kullanılır.",
+        3: "Genel olarak düzen vardır; bağlaçlar sınırlı veya bazen hatalıdır.",
+        2: "Zayıf organizasyon; bağlaçlar az veya yanlış kullanılmıştır.",
+        1: "Zayıf yapı; fikirler arasında bağlantı çok azdır.",
+        0: "Hiçbir tutarlılık veya organizasyon yoktur.",
+    },
+}
 
-def score_to_cefr_grade(total: int) -> str:
-    if total >= 18:
-        return "A"
-    if total >= 15:
-        return "B"
-    if total >= 11:
-        return "C"
-    if total >= 7:
-        return "D"
-    return "E"
+BAND_ROWS = [
+    ("18–20", "A", "Mükemmel", 18, 20),
+    ("15–17", "B", "İyi", 15, 17),
+    ("11–14", "C", "Gelişmekte", 11, 14),
+    ("7–10", "D", "Başlangıç", 7, 10),
+    ("0–6", "E", "Yetersiz", 0, 6),
+]
+
+
+def score_to_cefr_band(total: int):
+    for aralik, harf, etiket, alt, ust in BAND_ROWS:
+        if alt <= total <= ust:
+            return aralik, harf, etiket
+    return "0–6", "E", "Yetersiz"
 
 
 def cap_task_achievement_by_length(ta_score: int, word_count: int) -> int:
@@ -100,7 +148,12 @@ def evaluate_with_rubric(text: str, model: str, task_desc: str):
                 "sentence_structure": {"type": "integer", "minimum": 0, "maximum": 4},
                 "grammar": {"type": "integer", "minimum": 0, "maximum": 4},
                 "coherence": {"type": "integer", "minimum": 0, "maximum": 4},
-                "feedback_tr": {"type": "string"},
+                "strength_note": {"type": "string"},
+                "main_problem": {"type": "string"},
+                "solution_note": {"type": "string"},
+                "example_fix": {"type": "string"},
+                "extra_tip": {"type": "string"},
+                "mini_task": {"type": "string"},
             },
             "required": [
                 "task_achievement",
@@ -108,27 +161,41 @@ def evaluate_with_rubric(text: str, model: str, task_desc: str):
                 "sentence_structure",
                 "grammar",
                 "coherence",
-                "feedback_tr",
+                "strength_note",
+                "main_problem",
+                "solution_note",
+                "example_fix",
+                "extra_tip",
+                "mini_task",
             ],
         },
     }
 
     system_prompt = """
 Sen ortaokul EFL (TBLT) bağlamında CEFR A2 yazma değerlendirmesi yapan deneyimli bir öğretmensin.
-Her ölçütü 0-4 arası puanla:
-1. task_achievement (Görev Başarımı): Görev yönergesine uygunluk ve uzunluk yeterliliği BURADA değerlendirilir.
-  - Hedef aralık 30-60 kelimedir.
-  - 30 kelimenin altındaysa kapsam/uzunluk eksikliği nedeniyle puanı düşür (en fazla 2; <15 kelimede en fazla 1).
-  - 50 kelimenin üzerindeyse uzunluk yüzünden ASLA puan kırma.
-2. vocabulary (Kelime Dağarcığı): Günlük hayata uygunluk, çeşitlilik, tekrar ve doğruluk.
-3. sentence_structure (Cümle Yapısı): A2 basit cümleler ve ara sıra başarılı bileşik cümleler; A2 üstü yapılar zorunlu değil.
-4. grammar (Dilbilgisel Doğruluk): A2 beklentilerine göre zaman, özne-yüklem uyumu ve artikeller.
-5. coherence (Tutarlılık ve Organizasyon): Dilbilgisinden bağımsız fikir düzeni ve temel bağlaçlar.
+ÖNEMLİ KURAL: Görev yönergesi boş veya belirsiz olsa bile ASLA "görev yönergesi paylaşılmadığı için değerlendirilemedi" deme. Metnin içeriğinden (örneğin günlük internet kullanımı) yola çıkarak doğrudan ve tam puanlama yap.
 
-feedback_tr alanında (4-6 cümle, A2 dostu, yapıcı) hataları açıkla ve gelişim ipuçları ver.
+Her ölçütü 0-4 arası puanla:
+1. task_achievement: Görev/iletişim amacı ve uzunluk yeterliliği (hedef 30-60 kelime; <30 kelimede en fazla 2, <15 kelimede en fazla 1; >50 kelimede ASLA puan kırma).
+2. vocabulary: Günlük hayata uygunluk, çeşitlilik, tekrar ve doğruluk.
+3. sentence_structure: A2 basit cümleler ve ara sıra başarılı bileşik cümleler.
+4. grammar: A2 beklentilerine göre zaman, özne-yüklem uyumu, artikeller, büyük harf.
+5. coherence: Fikir düzeni ve temel bağlaçlar (and, but, because).
+
+Geri bildirim alanlarını Türkçe, A2 dostu, net ve somut yaz:
+- strength_note: Güçlü yön (ör. günlük hayat bağlantısı).
+- main_problem: Ana problem (kısa ve net).
+- solution_note: Çözüm adımı.
+- example_fix: Metinden alınan gerçek bir hataya dayalı "❌ ... ✔️ ..." karşılaştırması.
+- extra_tip: Ek dilbilgisi/yazım uyarısı ("❌ ... ✔️ ...").
+- mini_task: Öğrencinin hemen yapabileceği 1 cümlelik pratik görev.
 """
 
-    user_content = f"Task prompt: {task_desc or 'Not specified'}\nWord count: {word_count}\nStudent text:\n{text}"
+    user_content = (
+        f"Task prompt: {task_desc.strip() if task_desc.strip() else 'Infer from student text (e.g., daily internet/life writing)'}\n"
+        f"Word count: {word_count}\n"
+        f"Student text:\n{text}"
+    )
 
     response = client.responses.create(
         model=model,
@@ -148,7 +215,7 @@ feedback_tr alanında (4-6 cümle, A2 dostu, yapıcı) hataları açıkla ve gel
     coh = max(0, min(4, int(data["coherence"])))
 
     total = ta_final + vocab + sent + gram + coh
-    grade = score_to_cefr_grade(total)
+    band_range, grade, band_label = score_to_cefr_band(total)
 
     return {
         "task_achievement": ta_final,
@@ -159,8 +226,15 @@ feedback_tr alanında (4-6 cümle, A2 dostu, yapıcı) hataları açıkla ve gel
         "coherence": coh,
         "total_score": total,
         "grade": grade,
+        "band_range": band_range,
+        "band_label": band_label,
         "word_count": word_count,
-        "feedback": data["feedback_tr"],
+        "strength_note": data["strength_note"],
+        "main_problem": data["main_problem"],
+        "solution_note": data["solution_note"],
+        "example_fix": data["example_fix"],
+        "extra_tip": data["extra_tip"],
+        "mini_task": data["mini_task"],
         "model": model,
     }
 
@@ -178,49 +252,85 @@ if st.button("Evaluate with AI"):
             if res["word_count"] < 30:
                 st.warning(
                     f"Metin {res['word_count']} kelime (30 altı). Uzunluk etkisi Görev Başarımı ölçütüne yansıtıldı "
-                    f"({res['task_achievement_raw']}/4 -> {res['task_achievement']}/4)."
+                    f"({res['task_achievement_raw']}/4 → {res['task_achievement']}/4)."
                 )
-            elif res["word_count"] > 60:
-                st.info(
-                    f"Metin {res['word_count']} kelime (60 üstü, ancak 50+ için puan kırılmadı)."
-                )
+            elif res["word_count"] > 50:
+                st.info(f"Metin {res['word_count']} kelime (50 üstü — puan kırılmadı).")
 
-            st.subheader("📊 Rubrik Sonucu")
-            c1, c2, c3, c4, c5, c6 = st.columns(6)
-            c1.metric("Görev Başarımı", f"{res['task_achievement']}/4")
-            c2.metric("Kelime", f"{res['vocabulary']}/4")
-            c3.metric("Cümle Yapısı", f"{res['sentence_structure']}/4")
-            c4.metric("Dilbilgisi", f"{res['grammar']}/4")
-            c5.metric("Tutarlılık", f"{res['coherence']}/4")
-            c6.metric("Toplam / Not", f"{res['total_score']}/20 ({res['grade']})")
+            st.subheader("📊 Rubrik Puanları ve A2 Seviye Konumu")
+            st.markdown(f"### Toplam Puan: **{res['total_score']} / 20** — **Not: {res['grade']} ({res['band_label']})**")
 
-            st.markdown(f"**Geri Bildirim:** {res['feedback']}")
+            for key in [
+                "task_achievement",
+                "vocabulary",
+                "sentence_structure",
+                "grammar",
+                "coherence",
+            ]:
+                puan = res[key]
+                desc = RUBRIC_DESCRIPTORS[key]
+                st.markdown(f"**{desc['title']}** — Puan: **{puan} / 4**")
+                st.caption(desc[puan])
 
-            st.session_state.results.append({
-                "student": student_name.strip() or f"Entry_{len(st.session_state.results) + 1}",
-                "text": text,
-                **res,
-            })
+            st.markdown("#### Not Dönüşümü (A–E)")
+            band_df = pd.DataFrame(
+                [
+                    {
+                        "Durum": "👉 Bulunduğu Düzey" if harf == res["grade"] else "",
+                        "Puan Aralığı": aralik,
+                        "Not": harf,
+                        "Düzey": etiket,
+                    }
+                    for aralik, harf, etiket, _, _ in BAND_ROWS
+                ]
+            )
+            st.table(band_df)
+
+            st.subheader("💬 Geri Bildirim")
+            st.markdown(
+                f"👍 {res['strength_note']}\n\n"
+                f"🔧 **Ana problem:** {res['main_problem']}\n\n"
+                f"📌 **Çözüm:** {res['solution_note']}\n\n"
+                f"✔️ **Örnek:** {res['example_fix']}\n\n"
+                f"📌 **Ayrıca:** {res['extra_tip']}\n\n"
+                f"🎯 **Mini görev:** {res['mini_task']}"
+            )
+
+            feedback_summary = (
+                f"👍 {res['strength_note']} | 🔧 {res['main_problem']} | "
+                f"📌 {res['solution_note']} | ✔️ {res['example_fix']} | 🎯 {res['mini_task']}"
+            )
+            st.session_state.results.append(
+                {
+                    "student": student_name.strip() or f"Entry_{len(st.session_state.results) + 1}",
+                    "text": text,
+                    "feedback": feedback_summary,
+                    **res,
+                }
+            )
         except Exception as e:
             st.error(f"Değerlendirme hatası: {e}")
 
 if st.session_state.results:
-    st.subheader("📈 Değerlendirme Özeti")
+    st.subheader("📋 Değerlendirme Kayıtları")
     df = pd.DataFrame(st.session_state.results)
-
-    fig_score = px.histogram(df, x="total_score", nbins=10, title="Toplam Puan Dağılımı (0–20)")
-    st.plotly_chart(fig_score, width="stretch")
-
-    fig_grade = px.histogram(df, x="grade", title="CEFR Not Dağılımı (A–E)")
-    st.plotly_chart(fig_grade, width="stretch")
-
     st.dataframe(
-        df[[
-            "student", "model", "word_count", "task_achievement", "vocabulary",
-            "sentence_structure", "grammar", "coherence", "total_score", "grade", "feedback"
-        ]]
+        df[
+            [
+                "student",
+                "model",
+                "word_count",
+                "task_achievement",
+                "vocabulary",
+                "sentence_structure",
+                "grammar",
+                "coherence",
+                "total_score",
+                "grade",
+                "feedback",
+            ]
+        ]
     )
-
     st.download_button(
         "📥 CSV İndir",
         data=df.to_csv(index=False).encode("utf-8"),
